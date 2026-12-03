@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Run Tracker - GPS Only</title>
+  <title>Run Tracker - Clean GPS</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; }
     html, body { background: #0f172a; color: #fff; height: 100dvh; width: 100%; overflow: hidden; display: flex; flex-direction: column; }
-    #map { flex: 1; width: 100%; min-height: 180px; position: relative; }
+    #map { flex: 1; width: 100%; min-height: 180px; position: relative; background: #1e293b; }
 
     .top-controls {
       position: absolute; top: 10px; right: 10px; z-index: 1000;
@@ -54,7 +54,7 @@
 
   <div id="map">
     <div class="top-controls">
-      <button class="chip-btn" onclick="forceLocate()">Find My GPS</button>
+      <button class="chip-btn" onclick="findMyGPS()">Find My GPS</button>
       <button class="chip-btn" id="colorBtn" onclick="toggleLineColor()">Line: Nil (Blue)</button>
       <button class="chip-btn" id="layerBtn" onclick="toggleMapLayer()">Map: Satellite</button>
     </div>
@@ -84,7 +84,7 @@
       <button class="main-btn" id="stopBtn" onclick="stopRun()">STOP</button>
     </div>
 
-    <div id="status">Status: Bondho ache. START chaple sudhu GPS diye tracking shuru hobe.</div>
+    <div id="status">Status: Bondho ache. START chaple GPS tracking shuru hobe.</div>
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -101,8 +101,21 @@
       { attribution: '© OpenStreetMap', maxZoom: 19 }
     );
 
-    satelliteLayer.addTo(map);
     let isSatellite = true;
+    let satErrorCount = 0;
+
+    satelliteLayer.on('tileerror', () => {
+      satErrorCount++;
+      if (isSatellite && satErrorCount >= 4) {
+        map.removeLayer(satelliteLayer);
+        streetLayer.addTo(map);
+        isSatellite = false;
+        document.getElementById('layerBtn').innerText = 'Map: Street';
+        setStatus("Satellite tile load hoini, Street map chalu kora holo.");
+      }
+    });
+
+    satelliteLayer.addTo(map);
 
     let lineColor = '#2563eb';
     let isBlue = true;
@@ -136,7 +149,7 @@
       document.getElementById('timeMinSec').innerText = `${m}m : ${s}s`;
       document.getElementById('timeTotalSec').innerText = `${seconds} S`;
 
-      if (seconds > 0) {
+      if (seconds >= 5 && distanceKm > 0) {
         const kmh = (distanceKm / (seconds / 3600)).toFixed(1);
         const ms = (meters / seconds).toFixed(1);
         document.getElementById('speed').innerText = `${kmh} k.m/h`;
@@ -161,6 +174,7 @@
         isSatellite = false;
         document.getElementById('layerBtn').innerText = 'Map: Street';
       } else {
+        satErrorCount = 0;
         map.removeLayer(streetLayer);
         satelliteLayer.addTo(map);
         isSatellite = true;
@@ -201,82 +215,121 @@
       L.marker(coord, { icon: labelIcon, interactive: false }).addTo(extraLayers);
     }
 
-    function applyGPSCoordinate(lat, lng, accuracy, shouldTrack) {
-      const accRound = Math.round(accuracy);
-      const coord = [lat, lng];
-      currentCoord = coord;
-
-      if (!currentMarker) {
-        currentMarker = L.circleMarker(coord, {
-          radius: 8,
-          color: '#ffffff',
-          weight: 3,
-          fillColor: '#2563eb',
-          fillOpacity: 1
-        }).addTo(map).bindPopup("Apni ekhane achen");
-      } else {
-        currentMarker.setLatLng(coord);
+    function clearWatchOnly() {
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
       }
-
-      map.setView(coord, 17);
-
-      if (!shouldTrack) {
-        setStatus(`GPS Location (±${accRound}m): ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
-        return;
-      }
-
-      // Khub boro GPS jump (accuracy 150m-er beshi hole) line-e bhul durutto add korbe na
-      if (accRound > 150 && lastPoint) {
-        setStatus(`GPS weak (±${accRound}m). Line skip kora holo.`);
-        return;
-      }
-
-      if (!lastPoint) {
-        lastPoint = coord;
-        pathCoords.push(coord);
-        routeLine.setLatLngs(pathCoords);
-        L.circleMarker(coord, {
-          radius: 7,
-          color: '#fff',
-          weight: 2,
-          fillColor: '#16a34a',
-          fillOpacity: 1
-        }).addTo(extraLayers).bindPopup("Start");
-        setStatus(`Start lock (±${accRound}m): ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
-        updateStatsUI();
-        return;
-      }
-
-      const stepDist = calcDistance(lastPoint[0], lastPoint[1], lat, lng);
-      // Kompokkhe 3 meter nidle line ar distance jog hobe
-      if (stepDist > 0.003) {
-        distanceKm += stepDist;
-        pathCoords.push(coord);
-        routeLine.setLatLngs(pathCoords);
-        lastPoint = coord;
-        updateStatsUI();
-      }
-
-      setStatus(
-        `GPS ±${accRound}m | ${Math.round(distanceKm * 1000)} m (${distanceKm.toFixed(2)} k.m) | ${minutePoints.length}m`
-      );
     }
 
-    function forceLocate() {
+    function attachGPSWatch(shouldTrack) {
+      clearWatchOnly();
       if (!navigator.geolocation) {
         setStatus("Browser-e GPS support nei.");
         return;
       }
-      setStatus("GPS location khonja hocche...");
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          applyGPSCoordinate(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, running);
-        },
-        (err) => {
-          setStatus(`GPS pawa jayni (Code ${err.code}): ${err.message}`);
-        },
-        { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
-      );
+
+      watchId = navigator.geolocation.watchPosition((pos) => {
+        const { latitude, longitude, accuracy } = pos.coords;
+        const accRound = Math.round(accuracy);
+        const coord = [latitude, longitude];
+        currentCoord = coord;
+
+        if (!currentMarker) {
+          currentMarker = L.circleMarker(coord, {
+            radius: 8,
+            color: '#ffffff',
+            weight: 3,
+            fillColor: '#2563eb',
+            fillOpacity: 1
+          }).addTo(map).bindPopup("Apni ekhane achen");
+        } else {
+          currentMarker.setLatLng(coord);
+        }
+
+        map.setView(coord, 17);
+
+        if (!shouldTrack || !running) {
+          setStatus(`GPS (±${accRound}m): ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+          return;
+        }
+
+        // Kharap GPS accuracy hole durutto/line add korbe na
+        if (accRound > 45) {
+          setStatus(`GPS accuracy ±${accRound}m (45m-er bhitore asle movement count hobe)`);
+          return;
+        }
+
+        if (!lastPoint) {
+          lastPoint = coord;
+          pathCoords.push(coord);
+          routeLine.setLatLngs(pathCoords);
+          L.circleMarker(coord, {
+            radius: 7,
+            color: '#fff',
+            weight: 2,
+            fillColor: '#16a34a',
+            fillOpacity: 1
+          }).addTo(extraLayers).bindPopup("Start");
+          setStatus(`Start lock (±${accRound}m)`);
+          updateStatsUI();
+          return;
+        }
+
+        const stepDist = calcDistance(lastPoint[0], lastPoint[1], latitude, longitude);
+        // Kompokkhe 6 meter real movement na hole jitter bad dewa hobe
+        if (stepDist >= 0.006) {
+          distanceKm += stepDist;
+          pathCoords.push(coord);
+          routeLine.setLatLngs(pathCoords);
+          lastPoint = coord;
+          updateStatsUI();
+        }
+
+        setStatus(
+          `GPS ±${accRound}m | ${Math.round(distanceKm * 1000)} m (${distanceKm.toFixed(2)} k.m) | ${minutePoints.length}m`
+        );
+      }, (err) => {
+        const codes = {
+          1: "Location permission denied (Chrome-e Allow korun)",
+          2: "Location unavailable (Phone-er Location/GPS on korun)",
+          3: "GPS timeout (Khola jaygay giye abar chesta korun)"
+        };
+        setStatus("GPS error: " + (codes[err.code] || err.message));
+      }, {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: 20000
+      });
+    }
+
+    function findMyGPS() {
+      if (!navigator.geolocation) {
+        setStatus("Browser-e GPS support nei.");
+        return;
+      }
+      setStatus("Fresh GPS khonja hocche...");
+      attachGPSWatch(running);
+      navigator.geolocation.getCurrentPosition((pos) => {
+        const { latitude, longitude, accuracy } = pos.coords;
+        const coord = [latitude, longitude];
+        currentCoord = coord;
+        if (!currentMarker) {
+          currentMarker = L.circleMarker(coord, {
+            radius: 8,
+            color: '#ffffff',
+            weight: 3,
+            fillColor: '#2563eb',
+            fillOpacity: 1
+          }).addTo(map);
+        } else {
+          currentMarker.setLatLng(coord);
+        }
+        map.setView(coord, 17);
+        setStatus(`GPS pawa geche (±${Math.round(accuracy)}m): ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+      }, (err) => {
+        setStatus(`GPS error (Code ${err.code}): ${err.message}`);
+      }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
     }
 
     function startRun() {
@@ -299,9 +352,11 @@
 
       document.getElementById('startBtn').style.display = "none";
       document.getElementById('stopBtn').style.display = "block";
-      setStatus("GPS tracking chalu hoyeche...");
+      setStatus("Tracking chalu hoyeche... GPS signal-er opekkha.");
 
+      clearInterval(timer);
       timer = setInterval(() => {
+        if (!running) return;
         seconds++;
         updateStatsUI();
 
@@ -312,35 +367,16 @@
         }
       }, 1000);
 
-      navigator.geolocation.getCurrentPosition((pos) => {
-        if (!running) return;
-        applyGPSCoordinate(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, true);
-      }, () => {}, { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 });
-
-      watchId = navigator.geolocation.watchPosition((pos) => {
-        if (!running) return;
-        applyGPSCoordinate(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, true);
-      }, (err) => {
-        const codes = {
-          1: "Location permission denied (Chrome-e Location Allow korun)",
-          2: "Location unavailable (Phone-er Location/GPS on korun)",
-          3: "GPS timeout (Khola jaygay giye chesta korun)"
-        };
-        setStatus("GPS truti: " + (codes[err.code] || err.message));
-      }, {
-        enableHighAccuracy: true,
-        maximumAge: 2000,
-        timeout: 20000
-      });
+      attachGPSWatch(true);
     }
 
     function stopRun() {
       running = false;
-      clearInterval(timer);
-      if (watchId !== null) {
-        navigator.geolocation.clearWatch(watchId);
-        watchId = null;
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
       }
+      clearWatchOnly();
       updateStatsUI();
       document.getElementById('startBtn').style.display = "block";
       document.getElementById('stopBtn').style.display = "none";
