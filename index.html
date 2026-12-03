@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Run Tracker - Live & 1m Points</title>
+  <title>Run Tracker - GPS Only</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; }
@@ -37,8 +37,9 @@
     }
     .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; margin-bottom: 10px; }
     .box { background: #0f172a; padding: 8px 6px; border-radius: 10px; }
-    .val { font-size: 1.15rem; font-weight: bold; color: #38bdf8; }
-    .lbl { font-size: 0.72rem; color: #cbd5e1; margin-top: 2px; }
+    .val { font-size: 1.05rem; font-weight: bold; color: #38bdf8; }
+    .sub-val { font-size: 0.78rem; color: #93c5fd; margin-top: 2px; font-weight: bold; }
+    .lbl { font-size: 0.7rem; color: #cbd5e1; margin-top: 2px; }
     .btns { display: flex; gap: 10px; }
     button.main-btn { flex: 1; padding: 12px; border: none; border-radius: 10px; font-size: 0.95rem; font-weight: bold; cursor: pointer; }
     #startBtn { background: #2563eb; color: #fff; }
@@ -56,23 +57,25 @@
       <button class="chip-btn" onclick="forceLocate()">Find My GPS</button>
       <button class="chip-btn" id="colorBtn" onclick="toggleLineColor()">Line: Nil (Blue)</button>
       <button class="chip-btn" id="layerBtn" onclick="toggleMapLayer()">Map: Satellite</button>
-      <button class="chip-btn" id="tapStartBtn" onclick="toggleTapMode()">Tap Map: Off</button>
     </div>
   </div>
 
   <div class="panel">
     <div class="grid">
       <div class="box">
-        <div class="val" id="dist">0.00</div>
-        <div class="lbl">দূরত্ব (km)</div>
+        <div class="val" id="distKm">0.00 k.m</div>
+        <div class="sub-val" id="distM">0 m</div>
+        <div class="lbl">Durutto (m / k.m)</div>
       </div>
       <div class="box">
-        <div class="val" id="time">00:00</div>
-        <div class="lbl">সময় (মি:সে)</div>
+        <div class="val" id="timeMinSec">00m : 00s</div>
+        <div class="sub-val" id="timeTotalSec">0 S</div>
+        <div class="lbl">Somoy (m, S)</div>
       </div>
       <div class="box">
-        <div class="val" id="speed">0.0</div>
-        <div class="lbl">গতি (km/h)</div>
+        <div class="val" id="speed">0.0 k.m/h</div>
+        <div class="sub-val" id="speedMs">0.0 m/s</div>
+        <div class="lbl">Goti</div>
       </div>
     </div>
 
@@ -81,7 +84,7 @@
       <button class="main-btn" id="stopBtn" onclick="stopRun()">STOP</button>
     </div>
 
-    <div id="status">স্ট্যাটাস: বন্ধ আছে। START বা Find My GPS চাপুন।</div>
+    <div id="status">Status: Bondho ache. START chaple sudhu GPS diye tracking shuru hobe.</div>
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -103,7 +106,6 @@
 
     let lineColor = '#2563eb';
     let isBlue = true;
-    let tapMode = false;
 
     let running = false;
     let watchId = null;
@@ -122,6 +124,27 @@
 
     function setStatus(msg) {
       document.getElementById('status').innerText = msg;
+    }
+
+    function updateStatsUI() {
+      const meters = Math.round(distanceKm * 1000);
+      document.getElementById('distKm').innerText = `${distanceKm.toFixed(2)} k.m`;
+      document.getElementById('distM').innerText = `${meters} m`;
+
+      const m = String(Math.floor(seconds / 60)).padStart(2, '0');
+      const s = String(seconds % 60).padStart(2, '0');
+      document.getElementById('timeMinSec').innerText = `${m}m : ${s}s`;
+      document.getElementById('timeTotalSec').innerText = `${seconds} S`;
+
+      if (seconds > 0) {
+        const kmh = (distanceKm / (seconds / 3600)).toFixed(1);
+        const ms = (meters / seconds).toFixed(1);
+        document.getElementById('speed').innerText = `${kmh} k.m/h`;
+        document.getElementById('speedMs').innerText = `${ms} m/s`;
+      } else {
+        document.getElementById('speed').innerText = "0.0 k.m/h";
+        document.getElementById('speedMs').innerText = "0.0 m/s";
+      }
     }
 
     function toggleLineColor() {
@@ -143,12 +166,6 @@
         isSatellite = true;
         document.getElementById('layerBtn').innerText = 'Map: Satellite';
       }
-    }
-
-    function toggleTapMode() {
-      tapMode = !tapMode;
-      document.getElementById('tapStartBtn').innerText = tapMode ? 'Tap Map: ON' : 'Tap Map: Off';
-      setStatus(tapMode ? "ম্যাপে যেকোনো জায়গায় ট্যাপ করুন — সেখানে পয়েন্ট/লাইন যুক্ত হবে।" : "Tap Map বন্ধ করা হলো।");
     }
 
     function calcDistance(lat1, lon1, lat2, lon2) {
@@ -184,7 +201,8 @@
       L.marker(coord, { icon: labelIcon, interactive: false }).addTo(extraLayers);
     }
 
-    function applyCoordinate(lat, lng, accText, shouldTrack) {
+    function applyGPSCoordinate(lat, lng, accuracy, shouldTrack) {
+      const accRound = Math.round(accuracy);
       const coord = [lat, lng];
       currentCoord = coord;
 
@@ -195,7 +213,7 @@
           weight: 3,
           fillColor: '#2563eb',
           fillOpacity: 1
-        }).addTo(map).bindPopup("আপনি এখানে আছেন");
+        }).addTo(map).bindPopup("Apni ekhane achen");
       } else {
         currentMarker.setLatLng(coord);
       }
@@ -203,7 +221,13 @@
       map.setView(coord, 17);
 
       if (!shouldTrack) {
-        setStatus(`অবস্থান পাওয়া গেছে (${accText}): ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+        setStatus(`GPS Location (±${accRound}m): ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+        return;
+      }
+
+      // Khub boro GPS jump (accuracy 150m-er beshi hole) line-e bhul durutto add korbe na
+      if (accRound > 150 && lastPoint) {
+        setStatus(`GPS weak (±${accRound}m). Line skip kora holo.`);
         return;
       }
 
@@ -217,55 +241,47 @@
           weight: 2,
           fillColor: '#16a34a',
           fillOpacity: 1
-        }).addTo(extraLayers).bindPopup("Start Point");
-        setStatus(`Start লক (${accText}): ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+        }).addTo(extraLayers).bindPopup("Start");
+        setStatus(`Start lock (±${accRound}m): ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+        updateStatsUI();
         return;
       }
 
       const stepDist = calcDistance(lastPoint[0], lastPoint[1], lat, lng);
-      if (stepDist > 0.002) {
+      // Kompokkhe 3 meter nidle line ar distance jog hobe
+      if (stepDist > 0.003) {
         distanceKm += stepDist;
-        document.getElementById('dist').innerText = distanceKm.toFixed(2);
         pathCoords.push(coord);
         routeLine.setLatLngs(pathCoords);
         lastPoint = coord;
+        updateStatsUI();
       }
 
       setStatus(
-        `${accText} | ${lat.toFixed(5)}, ${lng.toFixed(5)} | 1m Points: ${minutePoints.length}`
+        `GPS ±${accRound}m | ${Math.round(distanceKm * 1000)} m (${distanceKm.toFixed(2)} k.m) | ${minutePoints.length}m`
       );
     }
 
     function forceLocate() {
       if (!navigator.geolocation) {
-        setStatus("ব্রাউজারে Geolocation সাপোর্ট নেই।");
+        setStatus("Browser-e GPS support nei.");
         return;
       }
-      setStatus("নতুন করে GPS লোকেশন খোঁজা হচ্ছে...");
+      setStatus("GPS location khonja hocche...");
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          applyCoordinate(
-            pos.coords.latitude,
-            pos.coords.longitude,
-            `GPS ±${Math.round(pos.coords.accuracy)}m`,
-            running
-          );
+          applyGPSCoordinate(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, running);
         },
         (err) => {
-          setStatus(`GPS পাওয়া যায়নি (Code ${err.code}): ${err.message}`);
+          setStatus(`GPS pawa jayni (Code ${err.code}): ${err.message}`);
         },
         { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
       );
     }
 
-    map.on('click', function(e) {
-      if (!tapMode) return;
-      applyCoordinate(e.latlng.lat, e.latlng.lng, "Manual Tap", running);
-    });
-
     function startRun() {
       if (!navigator.geolocation) {
-        setStatus("ব্রাউজারে GPS সাপোর্ট নেই।");
+        setStatus("Browser-e GPS support nei.");
         return;
       }
 
@@ -279,23 +295,15 @@
       minutePoints = [];
       routeLine.setLatLngs([]);
       extraLayers.clearLayers();
+      updateStatsUI();
 
-      document.getElementById('dist').innerText = "0.00";
-      document.getElementById('time').innerText = "00:00";
-      document.getElementById('speed').innerText = "0.0";
       document.getElementById('startBtn').style.display = "none";
       document.getElementById('stopBtn').style.display = "block";
-      setStatus("GPS চালু হয়েছে... লোকেশন আসা মাত্র ম্যাপ ও লাইন আপডেট হবে।");
+      setStatus("GPS tracking chalu hoyeche...");
 
       timer = setInterval(() => {
         seconds++;
-        const m = String(Math.floor(seconds / 60)).padStart(2, '0');
-        const s = String(seconds % 60).padStart(2, '0');
-        document.getElementById('time').innerText = `${m}:${s}`;
-
-        const hours = seconds / 3600;
-        const spd = hours > 0 ? (distanceKm / hours).toFixed(1) : "0.0";
-        document.getElementById('speed').innerText = spd;
+        updateStatsUI();
 
         const currentMin = Math.floor(seconds / 60);
         if (currentMin > lastMinuteMarked && currentCoord) {
@@ -306,22 +314,22 @@
 
       navigator.geolocation.getCurrentPosition((pos) => {
         if (!running) return;
-        applyCoordinate(pos.coords.latitude, pos.coords.longitude, `GPS ±${Math.round(pos.coords.accuracy)}m`, true);
-      }, () => {}, { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 });
+        applyGPSCoordinate(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, true);
+      }, () => {}, { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 });
 
       watchId = navigator.geolocation.watchPosition((pos) => {
         if (!running) return;
-        applyCoordinate(pos.coords.latitude, pos.coords.longitude, `Live GPS ±${Math.round(pos.coords.accuracy)}m`, true);
+        applyGPSCoordinate(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, true);
       }, (err) => {
         const codes = {
-          1: "Location permission denied (Chrome-এ Location Allow করুন)",
-          2: "Location unavailable (ফোনের Location / GPS অন করুন)",
-          3: "GPS timeout (Find My GPS বা Tap Map ব্যবহার করুন)"
+          1: "Location permission denied (Chrome-e Location Allow korun)",
+          2: "Location unavailable (Phone-er Location/GPS on korun)",
+          3: "GPS timeout (Khola jaygay giye chesta korun)"
         };
-        setStatus("GPS ত্রুটি: " + (codes[err.code] || err.message));
+        setStatus("GPS truti: " + (codes[err.code] || err.message));
       }, {
         enableHighAccuracy: true,
-        maximumAge: 3000,
+        maximumAge: 2000,
         timeout: 20000
       });
     }
@@ -333,10 +341,11 @@
         navigator.geolocation.clearWatch(watchId);
         watchId = null;
       }
+      updateStatsUI();
       document.getElementById('startBtn').style.display = "block";
       document.getElementById('stopBtn').style.display = "none";
       setStatus(
-        `বন্ধ করা হয়েছে। দূরত্ব: ${distanceKm.toFixed(2)} km | 1m Points: ${minutePoints.length} টি`
+        `Bondho hoyeche. Durutto: ${Math.round(distanceKm * 1000)} m (${distanceKm.toFixed(2)} k.m) | Somoy: ${seconds} S`
       );
     }
   </script>
