@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Run Tracker - Live & 1m Points</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; }
+    html, body { background: #0f172a; color: #fff; height: 100dvh; width: 100%; overflow: hidden; display: flex; flex-direction: column; }
+    #map { flex: 1; width: 100%; min-height: 180px; position: relative; }
+
+    .top-controls {
+      position: absolute; top: 10px; right: 10px; z-index: 1000;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .chip-btn {
+      background: rgba(15, 23, 42, 0.92); color: #fff; border: 1px solid rgba(255,255,255,0.25);
+      padding: 7px 10px; border-radius: 8px; font-size: 0.75rem; font-weight: bold; cursor: pointer;
+    }
+
+    .min-label {
+      background: #0f172a;
+      color: #fff;
+      border: 2px solid #38bdf8;
+      border-radius: 999px;
+      padding: 1px 6px;
+      font-size: 0.7rem;
+      font-weight: bold;
+      white-space: nowrap;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.6);
+    }
+
+    .panel {
+      background: #1e293b; padding: 12px 14px calc(14px + env(safe-area-inset-bottom));
+      border-top-left-radius: 16px; border-top-right-radius: 16px; flex-shrink: 0;
+    }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; margin-bottom: 10px; }
+    .box { background: #0f172a; padding: 8px 6px; border-radius: 10px; }
+    .val { font-size: 1.15rem; font-weight: bold; color: #38bdf8; }
+    .lbl { font-size: 0.72rem; color: #cbd5e1; margin-top: 2px; }
+    .btns { display: flex; gap: 10px; }
+    button.main-btn { flex: 1; padding: 12px; border: none; border-radius: 10px; font-size: 0.95rem; font-weight: bold; cursor: pointer; }
+    #startBtn { background: #2563eb; color: #fff; }
+    #stopBtn { background: #ef4444; color: #fff; display: none; }
+    #status {
+      margin-top: 8px; font-size: 0.76rem; color: #fde047;
+      background: #0f172a; padding: 8px; border-radius: 8px; word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="map">
+    <div class="top-controls">
+      <button class="chip-btn" onclick="forceLocate()">Find My GPS</button>
+      <button class="chip-btn" id="colorBtn" onclick="toggleLineColor()">Line: Nil (Blue)</button>
+      <button class="chip-btn" id="layerBtn" onclick="toggleMapLayer()">Map: Satellite</button>
+      <button class="chip-btn" id="tapStartBtn" onclick="toggleTapMode()">Tap Map: Off</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="grid">
+      <div class="box">
+        <div class="val" id="dist">0.00</div>
+        <div class="lbl">দূরত্ব (km)</div>
+      </div>
+      <div class="box">
+        <div class="val" id="time">00:00</div>
+        <div class="lbl">সময় (মি:সে)</div>
+      </div>
+      <div class="box">
+        <div class="val" id="speed">0.0</div>
+        <div class="lbl">গতি (km/h)</div>
+      </div>
+    </div>
+
+    <div class="btns">
+      <button class="main-btn" id="startBtn" onclick="startRun()">START</button>
+      <button class="main-btn" id="stopBtn" onclick="stopRun()">STOP</button>
+    </div>
+
+    <div id="status">স্ট্যাটাস: বন্ধ আছে। START বা Find My GPS চাপুন।</div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const map = L.map('map').setView([23.2324, 87.8615], 16);
+
+    const satelliteLayer = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      { attribution: 'Tiles © Esri', maxZoom: 19 }
+    );
+
+    const streetLayer = L.tileLayer(
+      'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+      { attribution: '© OpenStreetMap', maxZoom: 19 }
+    );
+
+    satelliteLayer.addTo(map);
+    let isSatellite = true;
+
+    let lineColor = '#2563eb';
+    let isBlue = true;
+    let tapMode = false;
+
+    let running = false;
+    let watchId = null;
+    let timer = null;
+    let seconds = 0;
+    let lastMinuteMarked = 0;
+    let distanceKm = 0;
+    let lastPoint = null;
+    let currentCoord = null;
+    let pathCoords = [];
+    let minutePoints = [];
+
+    let routeLine = L.polyline([], { color: lineColor, weight: 6, opacity: 0.95 }).addTo(map);
+    let currentMarker = null;
+    let extraLayers = L.layerGroup().addTo(map);
+
+    function setStatus(msg) {
+      document.getElementById('status').innerText = msg;
+    }
+
+    function toggleLineColor() {
+      isBlue = !isBlue;
+      lineColor = isBlue ? '#2563eb' : '#ef4444';
+      routeLine.setStyle({ color: lineColor });
+      document.getElementById('colorBtn').innerText = isBlue ? 'Line: Nil (Blue)' : 'Line: Lal (Red)';
+    }
+
+    function toggleMapLayer() {
+      if (isSatellite) {
+        map.removeLayer(satelliteLayer);
+        streetLayer.addTo(map);
+        isSatellite = false;
+        document.getElementById('layerBtn').innerText = 'Map: Street';
+      } else {
+        map.removeLayer(streetLayer);
+        satelliteLayer.addTo(map);
+        isSatellite = true;
+        document.getElementById('layerBtn').innerText = 'Map: Satellite';
+      }
+    }
+
+    function toggleTapMode() {
+      tapMode = !tapMode;
+      document.getElementById('tapStartBtn').innerText = tapMode ? 'Tap Map: ON' : 'Tap Map: Off';
+      setStatus(tapMode ? "ম্যাপে যেকোনো জায়গায় ট্যাপ করুন — সেখানে পয়েন্ট/লাইন যুক্ত হবে।" : "Tap Map বন্ধ করা হলো।");
+    }
+
+    function calcDistance(lat1, lon1, lat2, lon2) {
+      const R = 6371;
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLon = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dLat / 2) ** 2 +
+                Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function addMinutePoint(minuteNum, coord) {
+      if (!coord) return;
+      const labelText = `${minuteNum}m`;
+      minutePoints.push({ minute: minuteNum, lat: coord[0], lng: coord[1], distKm: Number(distanceKm.toFixed(2)) });
+
+      L.circleMarker(coord, {
+        radius: 6,
+        color: '#ffffff',
+        weight: 2,
+        fillColor: lineColor,
+        fillOpacity: 1
+      }).addTo(extraLayers);
+
+      const labelIcon = L.divIcon({
+        className: '',
+        html: `<div class="min-label">${labelText}</div>`,
+        iconSize: [34, 20],
+        iconAnchor: [17, -4]
+      });
+
+      L.marker(coord, { icon: labelIcon, interactive: false }).addTo(extraLayers);
+    }
+
+    function applyCoordinate(lat, lng, accText, shouldTrack) {
+      const coord = [lat, lng];
+      currentCoord = coord;
+
+      if (!currentMarker) {
+        currentMarker = L.circleMarker(coord, {
+          radius: 8,
+          color: '#ffffff',
+          weight: 3,
+          fillColor: '#2563eb',
+          fillOpacity: 1
+        }).addTo(map).bindPopup("আপনি এখানে আছেন");
+      } else {
+        currentMarker.setLatLng(coord);
+      }
+
+      map.setView(coord, 17);
+
+      if (!shouldTrack) {
+        setStatus(`অবস্থান পাওয়া গেছে (${accText}): ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+        return;
+      }
+
+      if (!lastPoint) {
+        lastPoint = coord;
+        pathCoords.push(coord);
+        routeLine.setLatLngs(pathCoords);
+        L.circleMarker(coord, {
+          radius: 7,
+          color: '#fff',
+          weight: 2,
+          fillColor: '#16a34a',
+          fillOpacity: 1
+        }).addTo(extraLayers).bindPopup("Start Point");
+        setStatus(`Start লক (${accText}): ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+        return;
+      }
+
+      const stepDist = calcDistance(lastPoint[0], lastPoint[1], lat, lng);
+      if (stepDist > 0.002) {
+        distanceKm += stepDist;
+        document.getElementById('dist').innerText = distanceKm.toFixed(2);
+        pathCoords.push(coord);
+        routeLine.setLatLngs(pathCoords);
+        lastPoint = coord;
+      }
+
+      setStatus(
+        `${accText} | ${lat.toFixed(5)}, ${lng.toFixed(5)} | 1m Points: ${minutePoints.length}`
+      );
+    }
+
+    function forceLocate() {
+      if (!navigator.geolocation) {
+        setStatus("ব্রাউজারে Geolocation সাপোর্ট নেই।");
+        return;
+      }
+      setStatus("নতুন করে GPS লোকেশন খোঁজা হচ্ছে...");
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          applyCoordinate(
+            pos.coords.latitude,
+            pos.coords.longitude,
+            `GPS ±${Math.round(pos.coords.accuracy)}m`,
+            running
+          );
+        },
+        (err) => {
+          setStatus(`GPS পাওয়া যায়নি (Code ${err.code}): ${err.message}`);
+        },
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+      );
+    }
+
+    map.on('click', function(e) {
+      if (!tapMode) return;
+      applyCoordinate(e.latlng.lat, e.latlng.lng, "Manual Tap", running);
+    });
+
+    function startRun() {
+      if (!navigator.geolocation) {
+        setStatus("ব্রাউজারে GPS সাপোর্ট নেই।");
+        return;
+      }
+
+      running = true;
+      seconds = 0;
+      lastMinuteMarked = 0;
+      distanceKm = 0;
+      lastPoint = null;
+      currentCoord = null;
+      pathCoords = [];
+      minutePoints = [];
+      routeLine.setLatLngs([]);
+      extraLayers.clearLayers();
+
+      document.getElementById('dist').innerText = "0.00";
+      document.getElementById('time').innerText = "00:00";
+      document.getElementById('speed').innerText = "0.0";
+      document.getElementById('startBtn').style.display = "none";
+      document.getElementById('stopBtn').style.display = "block";
+      setStatus("GPS চালু হয়েছে... লোকেশন আসা মাত্র ম্যাপ ও লাইন আপডেট হবে।");
+
+      timer = setInterval(() => {
+        seconds++;
+        const m = String(Math.floor(seconds / 60)).padStart(2, '0');
+        const s = String(seconds % 60).padStart(2, '0');
+        document.getElementById('time').innerText = `${m}:${s}`;
+
+        const hours = seconds / 3600;
+        const spd = hours > 0 ? (distanceKm / hours).toFixed(1) : "0.0";
+        document.getElementById('speed').innerText = spd;
+
+        const currentMin = Math.floor(seconds / 60);
+        if (currentMin > lastMinuteMarked && currentCoord) {
+          lastMinuteMarked = currentMin;
+          addMinutePoint(currentMin, currentCoord);
+        }
+      }, 1000);
+
+      navigator.geolocation.getCurrentPosition((pos) => {
+        if (!running) return;
+        applyCoordinate(pos.coords.latitude, pos.coords.longitude, `GPS ±${Math.round(pos.coords.accuracy)}m`, true);
+      }, () => {}, { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 });
+
+      watchId = navigator.geolocation.watchPosition((pos) => {
+        if (!running) return;
+        applyCoordinate(pos.coords.latitude, pos.coords.longitude, `Live GPS ±${Math.round(pos.coords.accuracy)}m`, true);
+      }, (err) => {
+        const codes = {
+          1: "Location permission denied (Chrome-এ Location Allow করুন)",
+          2: "Location unavailable (ফোনের Location / GPS অন করুন)",
+          3: "GPS timeout (Find My GPS বা Tap Map ব্যবহার করুন)"
+        };
+        setStatus("GPS ত্রুটি: " + (codes[err.code] || err.message));
+      }, {
+        enableHighAccuracy: true,
+        maximumAge: 3000,
+        timeout: 20000
+      });
+    }
+
+    function stopRun() {
+      running = false;
+      clearInterval(timer);
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+      document.getElementById('startBtn').style.display = "block";
+      document.getElementById('stopBtn').style.display = "none";
+      setStatus(
+        `বন্ধ করা হয়েছে। দূরত্ব: ${distanceKm.toFixed(2)} km | 1m Points: ${minutePoints.length} টি`
+      );
+    }
+  </script>
+</body>
+</html>
